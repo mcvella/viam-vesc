@@ -571,21 +571,58 @@ class Vesc(Motor, EasyResource):
         mechanical shaft RPM: duty is commanded from the setpoint (same path as
         SetPower). Tachometer is used for position / GoFor distance, not torque.
         Otherwise ``rpm`` is sent as open-loop VESC ERPM (with keepalive).
+
+        Designed for high-rate wheeled-base ``SetVelocity`` (e.g. Nav2/MPPI
+        ``cmd_vel`` at ~10 Hz): updates the running keepalive in place with an
+        immediate setpoint. Motor-side RPM ramping is not used here — the nav
+        stack already smooths velocity; a multi-second ramp would lag tracking.
         """
+        async with self._lock:
+            try:
+                transport = self._require_transport()
+                closed = self._can_use_rpm_closed_loop()
+                task_running = (
+                    self._rpm_task is not None and not self._rpm_task.done()
+                )
+
+                # Hot path: Nav2 sends SetVelocity → SetRPM continuously.
+                # Do not halt/restart the keepalive or reset a slow ramp each tick.
+                if task_running and rpm != 0.0:
+                    self._rpm_goal = rpm
+                    self._target_rpm = rpm
+                    self._is_powered = True
+                    self._is_moving = True
+                    if self._rpm_cmd_duty * rpm < 0:
+                        self._rpm_cmd_duty = 0.0
+                        self._current_power = 0.0
+                    # Immediate setpoint so L/R ratio matches this cmd_vel sample.
+                    self._rpm_ramp_from = rpm
+                    self._rpm_ramp_progress = 1.0
+                    self._rpm_setpoint = rpm
+                    if not closed:
+                        transport.set_rpm(rpm)
+                    return
+
+            except Exception as e:
+                self.logger.error(f"Failed to set RPM: {e}")
+                raise RuntimeError(f"Failed to set RPM: {e}")
+
+        # Cold start / stop: halt other tasks, then start or clear keepalive.
         await self._halt_control_tasks()
         async with self._lock:
             try:
                 transport = self._require_transport()
                 closed = self._can_use_rpm_closed_loop()
                 if closed:
-                    self._start_rpm_keepalive(rpm)
+                    # No motor-side ramp — callers (Nav2) rate-limit already.
+                    self._start_rpm_keepalive(rpm, allow_ramp=False)
                     self.logger.info(
                         "Set mechanical RPM to %.1f (closed-loop duty map)", rpm
                     )
                 else:
-                    if not transport.set_rpm(rpm):
+                    if rpm != 0.0 and not transport.set_rpm(rpm):
                         raise RuntimeError("Failed to set RPM")
-                    self._start_rpm_keepalive(rpm)
+                    self._start_rpm_keepalive(rpm, allow_ramp=False)
                     if self._closed_loop_rpm and self._transport_name == "can":
                         self.logger.warning(
                             "SetRPM %.1f as open-loop ERPM (no STATUS_5 tach yet); "

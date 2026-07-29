@@ -62,7 +62,7 @@ CAN uses 29-bit extended frames with ID `(command << 8) | id`, matching the [VES
 
 **Position (CAN):** `GetPosition` uses the STATUS_5 (`0x1B00 \| id`) **tachometer** (signed int32 in bytes 0–3). Revolutions = `(tachometer − zero) / ticks_per_rotation`. `attributes.id` must match the VESC id in that frame. Call `ResetZeroPosition` after startup before measuring travel. DoCommand `{"command":"get_position_debug"}` shows whether STATUS_5 was seen. Serial still uses a software counter.
 
-**Speed (CAN):** With `closed_loop_rpm` (default on), `SetRPM`/`GoFor` command **duty** from the shaft-RPM setpoint (`duty ≈ rpm / rpm_duty_ref`) — the same smooth actuator path as `SetPower`. Tachometer is used for `GetPosition` / GoFor distance (and Spin/MoveStraight), not for torque feedback. `GoFor` applies the target immediately (no ramp) and honors Viam’s rpm/revolutions sign rule so wheeled-base `Spin` drives left/right opposite ways. `SetVelocity` may still ramp setpoints to keep L/R ratio. Set `closed_loop_rpm: false` to send raw VESC ERPM instead. DoCommand `get_status` reports `measured_rpm`, `rpm_setpoint`, and `rpm_cmd_duty`.
+**Speed (CAN):** With `closed_loop_rpm` (default on), `SetRPM`/`GoFor` command **duty** from the shaft-RPM setpoint (`duty ≈ rpm / rpm_duty_ref`) — the same smooth actuator path as `SetPower`. Tachometer is used for `GetPosition` / GoFor distance (and Spin/MoveStraight), not for torque feedback. `GoFor` applies the target immediately (no ramp) and honors Viam’s rpm/revolutions sign rule so wheeled-base `Spin` drives left/right opposite ways. **`SetRPM` (incl. wheeled-base `SetVelocity` from Nav2/MPPI `cmd_vel`) also applies immediately** and hot-updates the running keepalive — it does not use the multi-second setpoint ramp (that would lag a ~10 Hz velocity stream). Set `closed_loop_rpm: false` to send raw VESC ERPM instead. DoCommand `get_status` reports `measured_rpm`, `rpm_setpoint`, and `rpm_cmd_duty`.
 
 **SocketCAN is Linux-only.** Bring up the interface before starting the module, for example:
 
@@ -166,11 +166,10 @@ By default, the module ramps instead of jumping instantly:
 | Mode | What ramps | How |
 |------|------------|-----|
 | `SetPower` | Duty | Absolute slew at `ramp_up_rate` duty/sec |
-| Closed-loop `SetRPM` / `GoFor` / `GoTo` (incl. wheeled-base `SetVelocity`) | RPM **setpoint** | Progress 0→1 at `ramp_up_rate` **fraction of the change per second** |
+| `SetRPM` / wheeled-base `SetVelocity` (Nav2 `cmd_vel`) | Duty from RPM | **Immediate** setpoint; keepalive hot-updated (~10 Hz safe) |
+| `GoFor` / `GoTo` / `Spin` / `MoveStraight` | Duty from RPM | **Immediate** setpoint; stop on tach position |
 
-RPM uses a **proportional setpoint ramp** (not duty slew) so left/right keep their speed ratio during the ramp. Absolute duty ramping made both motors climb together → mostly straight until the slower wheel finished, which delayed the angular part of `SetVelocity`.
-
-With `ramp_up_rate: 0.25`, any new RPM command finishes ramping in about **4 s** on every motor. With `0.1`, about **10 s**.
+`SetPower` still uses `ramp_up_rate` for duty slew. Continuous velocity streams should not use a multi-second motor-side RPM ramp — Nav2/MPPI already smooths `cmd_vel`.
 
 | Attribute | Default | Meaning |
 |-----------|---------|---------|
