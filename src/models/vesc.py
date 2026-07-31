@@ -57,6 +57,8 @@ class Vesc(Motor, EasyResource):
         self._direction_change_in_progress = False
         self._duty_cycle_format = "int"
         self._transport_name = "serial"
+        # Global |duty|/|power| ceiling for SetPower and closed-loop RPM duty.
+        self._max_power_pct = 1.0
         # CAN odometry: revolutions = (tachometer - tach_zero) / ticks_per_rotation
         self._ticks_per_rotation = 1.0
         self._tach_zero = 0.0
@@ -156,6 +158,9 @@ class Vesc(Motor, EasyResource):
             self._ramp_up_rate = 0.25
         self._duty_cycle_format = attributes.get("duty_cycle_format", "int")
         self._transport_name = str(attributes.get("transport", "serial")).lower()
+        self._max_power_pct = float(attributes.get("max_power_pct", 1.0))
+        if self._max_power_pct <= 0 or self._max_power_pct > 1.0:
+            self._max_power_pct = 1.0
         self._ticks_per_rotation = float(attributes.get("ticks_per_rotation", 1.0))
         if self._ticks_per_rotation == 0:
             raise ValueError("ticks_per_rotation must be non-zero")
@@ -188,12 +193,13 @@ class Vesc(Motor, EasyResource):
         self._rpm_ramp_progress = 1.0
         self.logger.info(
             "VESC config: transport=%s ramp_up_enabled=%s ramp_up_rate=%s "
-            "command_interval=%s ticks_per_rotation=%s closed_loop_rpm=%s "
-            "rpm_kp=%s rpm_ki=%s rpm_max_duty=%s rpm_duty_ref=%s",
+            "command_interval=%s max_power_pct=%s ticks_per_rotation=%s "
+            "closed_loop_rpm=%s rpm_kp=%s rpm_ki=%s rpm_max_duty=%s rpm_duty_ref=%s",
             self._transport_name,
             self._ramp_up_enabled,
             self._ramp_up_rate,
             self._command_interval,
+            self._max_power_pct,
             self._ticks_per_rotation,
             self._closed_loop_rpm,
             self._rpm_kp,
@@ -265,6 +271,12 @@ class Vesc(Motor, EasyResource):
             return False
         return self._transport.get_tachometer() is not None
 
+    def _clamp_power(self, power: float) -> float:
+        """Clamp duty/power to [-max_power_pct, max_power_pct] within [-1, 1]."""
+        cap = min(1.0, max(0.0, self._max_power_pct))
+        power = max(-1.0, min(1.0, power))
+        return max(-cap, min(cap, power))
+
     def _start_rpm_keepalive(self, rpm: float, *, allow_ramp: bool = True) -> None:
         """Caller must hold `_lock`. Starts RPM keepalive / closed-loop speed task.
 
@@ -323,7 +335,7 @@ class Vesc(Motor, EasyResource):
         **kwargs
     ):
         """Set motor power as a percentage (-1.0 to 1.0)"""
-        power = max(-1.0, min(1.0, power))  # Clamp to [-1, 1]
+        power = self._clamp_power(power)
         await self._halt_control_tasks()
 
         async with self._lock:
@@ -347,11 +359,13 @@ class Vesc(Motor, EasyResource):
                     else 0.0
                 )
                 self.logger.info(
-                    "Ramping power from %.3f to %.3f (rate=%.3f/s, ~%.2fs)",
+                    "Ramping power from %.3f to %.3f (rate=%.3f/s, ~%.2fs, "
+                    "max_power_pct=%.3f)",
                     self._current_power,
                     power,
                     self._ramp_up_rate,
                     est,
+                    self._max_power_pct,
                 )
             else:
                 self._current_power = power
@@ -360,7 +374,11 @@ class Vesc(Motor, EasyResource):
                 if power != 0.0:
                     self._stop_power_task = False
                     self._power_task = asyncio.create_task(self._simple_power_task())
-                    self.logger.info(f"Set power to {power:.2f} (ramp disabled)")
+                    self.logger.info(
+                        "Set power to %.2f (ramp disabled, max_power_pct=%.3f)",
+                        power,
+                        self._max_power_pct,
+                    )
                 else:
                     self.logger.info("Motor stopped")
 
@@ -825,6 +843,7 @@ class Vesc(Motor, EasyResource):
                 "rpm_ramp_progress": self._rpm_ramp_progress,
                 "rpm_cmd_duty": self._rpm_cmd_duty,
                 "rpm_duty_ref": self._rpm_duty_ref,
+                "max_power_pct": self._max_power_pct,
                 "closed_loop_rpm": self._closed_loop_rpm,
                 "is_moving": self._is_moving,
                 "position": self._position,
@@ -989,7 +1008,7 @@ class Vesc(Motor, EasyResource):
                     ticks = self._ticks_per_rotation
                     kp = self._rpm_kp
                     ki = self._rpm_ki
-                    max_duty = self._rpm_max_duty
+                    max_duty = min(self._rpm_max_duty, self._max_power_pct)
                     duty_ref = self._rpm_duty_ref
                     ramp_enabled = self._ramp_up_enabled
                     ramp_rate = self._ramp_up_rate

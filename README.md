@@ -53,9 +53,10 @@ Use `transport` to select the I/O backend (`serial` default, or `can`).
 | `interface` | string | Required  | —       | Linux CAN device (e.g. `can0`)                   |
 | `id`        | int    | Required  | —       | VESC controller ID on the bus (0–255)            |
 | `ticks_per_rotation` | float | Optional | `1.0` | STATUS_5 tachometer counts per revolution for `GetPosition` / closed-loop RPM |
+| `max_power_pct` | float | Optional | `1.0` | Global `|duty|` / `|power|` ceiling in `[0, 1]` — applies to **SetPower** and closed-loop RPM |
 | `closed_loop_rpm` | bool | Optional | `true` on CAN | When true (and tach seen), `SetRPM`/`GoFor`/`GoTo` use **mechanical** RPM via duty map + tach position |
 | `rpm_duty_ref` | float | Optional | `150` | `|duty| ≈ |rpm| / rpm_duty_ref` (e.g. 75 RPM → 0.5 duty) |
-| `rpm_max_duty` | float | Optional | `1.0` | Hard cap on `|duty|` from the RPM loop |
+| `rpm_max_duty` | float | Optional | `1.0` | Extra cap on `|duty|` from the RPM loop only (`min` with `max_power_pct`) |
 | `rpm_kp` / `rpm_ki` | float | Optional | `0` | Optional tach trim on duty; leave `0` (recommended) |
 
 CAN uses 29-bit extended frames with ID `(command << 8) | id`, matching the [VESC CAN protocol](https://github.com/vedderb/bldc/blob/master/documentation/comm_can.md) and the [erh/vesccan](https://github.com/erh/vesccan) reference module.
@@ -173,6 +174,7 @@ By default, the module ramps instead of jumping instantly:
 
 | Attribute | Default | Meaning |
 |-----------|---------|---------|
+| `max_power_pct` | `1.0` | Cap `|SetPower|` and closed-loop duty to this fraction of full scale (e.g. `0.05` = 5%). |
 | `ramp_up_enabled` | `true` | When `false`, duty/RPM setpoints change immediately. |
 | `ramp_up_rate` | `0.25` | `SetPower`: max duty change per second. `SetRPM`: fraction of setpoint change per second. |
 | `command_interval` | `0.01` | How often the keepalive/ramp loop ticks (seconds). Does **not** set total ramp time. |
