@@ -58,6 +58,9 @@ Use `transport` to select the I/O backend (`serial` default, or `can`).
 | `rpm_duty_ref` | float | Optional | `150` | `|duty| ≈ |rpm| / rpm_duty_ref` (e.g. 75 RPM → 0.5 duty) |
 | `rpm_max_duty` | float | Optional | `1.0` | Extra cap on `|duty|` from the RPM loop only (`min` with `max_power_pct`) |
 | `rpm_kp` / `rpm_ki` | float | Optional | `0` | Optional tach trim on duty; leave `0` (recommended) |
+| `rpm_breakaway_duty` | float | Optional | `0` (off) | Most extra duty added while the wheel is asked to turn and the tachometer shows it is not. See [Starting a stuck wheel](#starting-a-stuck-wheel) |
+| `rpm_breakaway_rate` | float | Optional | `0.3` | How fast that extra duty grows while the wheel is stuck, in duty per second |
+| `rpm_breakaway_hold` | float | Optional | `0.6` | Fraction of the extra duty kept once the wheel starts moving |
 
 CAN uses 29-bit extended frames with ID `(command << 8) | id`, matching the [VESC CAN protocol](https://github.com/vedderb/bldc/blob/master/documentation/comm_can.md) and the [erh/vesccan](https://github.com/erh/vesccan) reference module.
 
@@ -159,6 +162,36 @@ Common port patterns:
 ```
 
 If you are unsure, leave this option out (default is `int`). CAN always uses the integer scaled duty format.
+
+## Starting a stuck wheel
+
+Closed-loop RPM sets duty from the setpoint (`rpm / rpm_duty_ref`). A wheel on the floor needs more
+duty to start than to keep turning, and a skid-steer base turning in place needs far more, because
+the wheels are dragged sideways. A slow setpoint asks for less than that, so the wheel does not move.
+The tach trim (`rpm_kp` / `rpm_ki`) gets there eventually, but it grows with the speed error, so a
+slow setpoint takes seconds (about 4 s for a 4 RPM setpoint with `rpm_ki` 0.005), and raising the
+gain makes the trim chase the coarse speed a tachometer gives at low RPM.
+
+Set `rpm_breakaway_duty` to turn on a boost for this case:
+
+- While the setpoint is not zero and the tachometer has not ticked for about two tick intervals
+  (between 0.15 and 0.6 s), extra duty grows at `rpm_breakaway_rate` per second, up to
+  `rpm_breakaway_duty`. It grows at the same rate on every motor, so the wheels of a base break free
+  together.
+- When the wheel moves, `rpm_breakaway_hold` of that duty is kept, and it comes off again while the
+  wheel runs faster than its setpoint.
+- It is dropped when the setpoint goes to zero or changes direction. A new setpoint in the same
+  direction keeps it.
+
+To choose a value, drive a slow turn with the boost off and read the duty at which the wheels start in
+the `RPM loop:` log lines, then set `rpm_breakaway_duty` a little above it. On one four-wheel
+skid-steer rover the wheels started at about 0.07, where the feedforward for the turn was 0.01.
+
+```json
+{
+  "rpm_breakaway_duty": 0.1
+}
+```
 
 ## Ramp-Up / Ramp-Down Behavior
 
