@@ -264,6 +264,7 @@ class CanTransport(VescTransport):
                 self._status.rpm = float(struct.unpack(">i", data[0:4])[0])
                 self._status.current = struct.unpack(">h", data[4:6])[0] / 10.0
                 self._status.duty_cycle = struct.unpack(">h", data[6:8])[0] / 1000.0
+                self._status.status1_last_update = time.time()
             elif command == CAN_PACKET_STATUS_2:
                 self._status.amp_hours = struct.unpack(">i", data[0:4])[0] / 10000.0
                 self._status.amp_hours_charged = (

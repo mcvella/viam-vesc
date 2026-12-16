@@ -163,6 +163,64 @@ Common port patterns:
 
 If you are unsure, leave this option out (default is `int`). CAN always uses the integer scaled duty format.
 
+## Model mcvella:vesc:skid-steer
+
+A `base` for a skid-steer robot whose wheels are each driven by a VESC on one CAN bus. It talks to
+the controllers itself and runs one control loop for all of them, in place of a `wheeled` base on top
+of separate `vesc` motors.
+
+Use it when a wheeled base turns badly at low speed. A skid-steer base has to drag its wheels sideways
+to turn, a slow turn asks each wheel for less duty than it takes to move it, and separate motors each
+find that out at their own pace: some wheels start, some sit still, and the base grinds or lurches.
+This model:
+
+- reads every controller's speed (ERPM from the VESC `STATUS` frame) and corrects each wheel's duty
+  from it, with `rpm_kp` and `rpm_ki`;
+- starts stuck wheels together with the boost described under
+  [Starting a stuck wheel](#starting-a-stuck-wheel), on by default here;
+- takes a `traction_factor` for the turning a skid-steer base loses to wheel slip;
+- stops every wheel if any controller goes quiet for `status_timeout_s`.
+
+Do not also configure `vesc` motors on the same controller ids: both would send duty.
+
+```json
+{
+  "interface": "can0",
+  "left_ids": [1, 3],
+  "right_ids": [2, 4],
+  "wheel_circumference_mm": 798,
+  "width_mm": 387
+}
+```
+
+| Name | Type | Inclusion | Default | Description |
+|------|------|-----------|---------|-------------|
+| `interface` | string | Required | | SocketCAN interface, already up (see above) |
+| `left_ids` / `right_ids` | list of int | Required | | VESC controller ids on each side |
+| `wheel_circumference_mm` | float | Required | | Wheel circumference |
+| `width_mm` | float | Required | | Distance between the left and right wheels, as measured |
+| `traction_factor` | float | Optional | `1.0` | How many times wider than `width_mm` the base behaves when it turns. Measure it: command a spin, and divide the turn the wheels report (`angular_deg_s` in `status`) by the turn the robot really made |
+| `left_inverted` / `right_inverted` | bool | Optional | `false` | Set for a side whose wheels run backwards for a forward command |
+| `ticks_per_rotation` | float | Optional | `90` | Tachometer steps per wheel revolution (six times the motor's pole pairs, times any gearing) |
+| `rpm_duty_ref` | float | Optional | `877` | Wheel RPM at full duty with no load; `rpm / rpm_duty_ref` is the duty a speed starts from |
+| `rpm_kp` / `rpm_ki` | float | Optional | `0.002` / `0.01` | Duty per RPM of speed error, and per RPM-second |
+| `rpm_correction_limit` | float | Optional | `0.15` | Most duty the speed error may add or remove |
+| `rpm_breakaway_duty` / `_rate` / `_hold` | float | Optional | `0.1` / `0.3` / `0.6` | As for the motor model; `0` duty turns the boost off |
+| `max_power_pct` | float | Optional | `0.5` | Ceiling on duty, for `SetVelocity` and `SetPower` |
+| `calibration_voltage` | float | Optional | `0` (off) | Battery voltage `rpm_duty_ref` was measured at; duty is scaled up as the battery runs below it |
+| `control_hz` | float | Optional | `100` | Control loop rate |
+| `command_timeout_s` | float | Optional | `0` (off) | Stop if no command arrives for this long. Off by default because a Viam base keeps its last command |
+| `status_timeout_s` | float | Optional | `0.5` | Stop if a controller sends no status for this long |
+| `battery_empty_voltage` / `battery_full_voltage` | float | Optional | `34` / `42` | Ends of the straight line `status` uses for `battery_percent` |
+
+`SetVelocity` takes forward speed in `linear.y` (mm/s) and turn rate in `angular.z` (degrees/s), as
+other Viam bases do. `SetPower` sends duty with no speed feedback. `MoveStraight` and `Spin` drive at
+the speed given until the tachometers show the distance or angle, and give way to any newer command.
+
+`DoCommand` `{"command": "status"}` returns each wheel's target and measured RPM, duty and boost, the
+speed and turn rate the wheels amount to, the battery voltage and percent, and the last reason the
+base stopped itself.
+
 ## Starting a stuck wheel
 
 Closed-loop RPM sets duty from the setpoint (`rpm / rpm_duty_ref`). A wheel on the floor needs more
