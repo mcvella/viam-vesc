@@ -67,7 +67,10 @@ class SkidSteerBase(Base, EasyResource):
 
     @classmethod
     def new(cls, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]) -> Self:
-        return super().new(config, dependencies)
+        # EasyResource only makes the object, so the config has to be applied here
+        self = cls(config.name)
+        self.reconfigure(config, dependencies)
+        return self
 
     @classmethod
     def validate_config(cls, config: ComponentConfig) -> tuple[Sequence[str], Sequence[str]]:

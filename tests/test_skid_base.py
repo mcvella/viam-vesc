@@ -84,8 +84,8 @@ def base(monkeypatch):
                 **extra,
             }
         )
-        b = skid_base.SkidSteerBase("base")
-        b.reconfigure(ComponentConfig(name="base", attributes=attributes), {})
+        # built the way the module builds it, so a base that is made but never configured fails here
+        b = skid_base.SkidSteerBase.new(ComponentConfig(name="base", attributes=attributes), {})
         made.append(b)
         return b
 
