@@ -16,13 +16,16 @@ from viam.resource.types import Model, ModelFamily
 from viam.utils import ValueTypes, struct_to_dict
 
 from .can_transport import CanTransport
-from .skid_control import SkidController, SkidGeometry, WheelGains, battery_percent
+from .skid_control import SkidController, SkidGeometry, TachSpeed, WheelGains, battery_percent
 
 # VESC counts six tachometer steps for each electrical revolution.
 TACH_STEPS_PER_ELECTRICAL_REV = 6.0
 # After a stop we keep sending zero duty for this long, then go quiet and let the controllers'
 # own timeout hold the motors off.
 STOP_HOLD_S = 0.5
+# Below this wheel speed we count tachometer steps, and above it we take the speed the VESC
+# reports, which is steady once the motor turns fast enough and does not lag.
+TACH_SPEED_BELOW_RPM = 20.0
 # The trace keeps one row in every few ticks of the loop, for about this long.
 TRACE_HZ = 20.0
 TRACE_SECONDS = 40.0
@@ -138,6 +141,7 @@ class SkidSteerBase(Base, EasyResource):
         count = len(self._signs)
         self._measured = [0.0] * count
         self._speed_age: list[float | None] = [None] * count
+        self._tach_speed = [TachSpeed(self._ticks) for _ in range(count)]
         self._duties = [0.0] * count
         self._tach_last: list[float | None] = [None] * count
         self._tick_time: list[float | None] = [None] * count
@@ -188,12 +192,13 @@ class SkidSteerBase(Base, EasyResource):
                     self._tick_time[i] = now
                 self._tach_last[i] = status.tachometer
             self._speed_age[i] = wall - status.status1_last_update if status.status1_last_update > 0.0 else None
-            if wall - status.status1_last_update <= self._status_timeout:
-                self._measured[i] = self._signs[i] * status.rpm / self._pole_pairs
-            else:
-                # without the frame that carries ERPM we only know the wheel moves, not how fast,
-                # so the controller is left with its feedforward and the boost
-                self._measured[i] = 0.0
+            counted = self._signs[i] * self._tach_speed[i].update(now, status.tachometer)
+            reported = self._signs[i] * status.rpm / self._pole_pairs
+            fresh = wall - status.status1_last_update <= self._status_timeout
+            # at a few rpm the reported speed is a pulse for each step of the motor and zero between
+            # them, so it is only taken once it reads fast. It is not held back until the count
+            # agrees, because the count lags and a wheel that leaps as it starts would be seen late.
+            self._measured[i] = reported if fresh and abs(reported) >= TACH_SPEED_BELOW_RPM else counted
             if status.input_voltage > 0.0:
                 voltages.append(status.input_voltage)
             # these come in frames a controller may not be set to send, and then they stay at zero

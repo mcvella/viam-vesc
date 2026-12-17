@@ -1,6 +1,7 @@
 """Wheel speed control for a skid-steer base, with no I/O so it can be run against a simulation."""
 
 import math
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -58,6 +59,34 @@ class WheelGains:
 
 
 @dataclass
+class TachSpeed:
+    """Wheel speed from how far the tachometer moved over the last moment.
+
+    The speed a VESC reports comes in bursts at a few rpm, a pulse for each step of the motor and
+    zero between them, which is no use to a speed loop. Counting steps over a window gives a steady
+    number down to one step in the window, at the price of lagging by half of it.
+    """
+
+    ticks_per_rotation: float
+    window_s: float = 0.5
+    samples: deque = field(default_factory=deque)
+
+    def reset(self) -> None:
+        self.samples.clear()
+
+    def update(self, now: float, tach: float) -> float:
+        """Takes the count at this time and returns the speed in rpm, 0 until there is a window."""
+        self.samples.append((now, tach))
+        # keep one sample from before the window, so the span is always the whole window
+        while len(self.samples) > 2 and now - self.samples[1][0] >= self.window_s:
+            self.samples.popleft()
+        then, old = self.samples[0]
+        if now - then < 0.2 * self.window_s:
+            return 0.0
+        return (tach - old) / self.ticks_per_rotation / (now - then) * 60.0
+
+
+@dataclass
 class WheelLoop:
     """Duty for one wheel: a feedforward for the speed asked for, a boost while the wheel is stuck,
     and a correction from the measured speed."""
@@ -108,9 +137,16 @@ class WheelLoop:
         boost = self.breakaway.step(target_rpm, since_tick_s, measured_rpm, dt, self.ticks_per_rotation)
 
         error = target_rpm - measured_rpm
-        # a stuck wheel is the boost's job. Letting the integral grow as well is what makes the
-        # wheel leap once it breaks free.
-        if not self.breakaway.was_stalled and g.ki > 0.0:
+        if g.ki > 0.0:
+            if boost != 0.0 and not self.breakaway.was_stalled:
+                # the wheel has started, so what is left of the boost goes into the integral and
+                # the speed error alone moves the duty from here. Kept apart, the boost dropping
+                # and the integral catching up took turns and the wheel surged.
+                self.integral += boost / g.ki
+                self.breakaway.boost = 0.0
+                boost = 0.0
+            # the integral also grows while the wheel is stuck, so a wheel that needs nearly as
+            # much duty to keep turning as to start is not left to stop again
             self.integral += error * dt
             limit = g.correction_limit / g.ki
             self.integral = max(-limit, min(limit, self.integral))

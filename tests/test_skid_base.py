@@ -121,7 +121,8 @@ def test_a_spin_turns_the_two_sides_opposite_ways_and_stop_ends_it(base):
 
     async def go():
         await b.set_velocity(Vector3(x=0, y=0, z=0), Vector3(x=0, y=0, z=45))
-        await asyncio.sleep(1.0)
+        # the speed is counted over half a second, so the loop takes a moment longer to settle
+        await asyncio.sleep(2.0)
         status = await b.do_command({"command": "status"})
         moving = await b.is_moving()
         await b.stop()

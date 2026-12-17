@@ -174,8 +174,10 @@ to turn, a slow turn asks each wheel for less duty than it takes to move it, and
 find that out at their own pace: some wheels start, some sit still, and the base grinds or lurches.
 This model:
 
-- reads every controller's speed (ERPM from the VESC `STATUS` frame) and corrects each wheel's duty
-  from it, with `rpm_kp` and `rpm_ki`;
+- measures every wheel's speed and corrects its duty from it, with `rpm_kp` and `rpm_ki`. Below
+  20 RPM the speed is counted from tachometer steps over half a second, because the speed a VESC
+  reports that slow is a pulse for each step of the motor. Above that it is the ERPM from the
+  `STATUS` frame;
 - starts stuck wheels together with the boost described under
   [Starting a stuck wheel](#starting-a-stuck-wheel), on by default here;
 - takes a `traction_factor` for the turning a skid-steer base loses to wheel slip;

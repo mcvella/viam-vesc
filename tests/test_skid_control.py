@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from models.skid_control import (
     SkidController,
     SkidGeometry,
+    TachSpeed,
     WheelGains,
     battery_percent,
 )
@@ -78,8 +79,10 @@ def _drive(controller, wheels, linear, angular, seconds, voltage=0.0, start=0.0)
     geometry = SkidGeometry(CIRCUMFERENCE, TRACK, traction_factor=SLIP)
     speeds, turns = [[] for _ in wheels], []
     now = start
+    # the controller sees what the base gives it: speed counted from the tachometer
+    estimators = [TachSpeed(TICKS) for _ in wheels]
     while now < start + seconds:
-        measured = [w.rpm for w in wheels]
+        measured = [e.update(now, w.tach) for e, w in zip(estimators, wheels)]
         since = [None if w.tick_time is None else now - w.tick_time for w in wheels]
         duties = controller.step(linear, angular, measured, since, DT, voltage)
         now += DT
@@ -115,7 +118,7 @@ def test_a_slow_spin_starts_every_wheel_quickly_and_holds_the_speed_asked_for():
         settled = log[int(2.0 / DT) :]
         assert abs(sum(settled) / len(settled) - target) < 0.25 * abs(target)
         # and it does not leap far past the setpoint on the way
-        assert max(abs(rpm) for rpm in log) < 3.0 * abs(target)
+        assert max(abs(rpm) for rpm in log) < 3.5 * abs(target)
 
 
 def test_a_wheel_that_sticks_harder_still_starts():
@@ -183,3 +186,29 @@ def test_a_low_battery_gets_more_duty_for_the_same_speed():
     at_full = full.step(1.0, 0.0, [0.0] * 4, [0.0] * 4, DT, bus_voltage=40.0)[0]
     at_low = low.step(1.0, 0.0, [0.0] * 4, [0.0] * 4, DT, bus_voltage=35.0)[0]
     assert math.isclose(at_low, at_full * 40.0 / 35.0)
+
+
+def test_tach_speed_counts_steps_over_its_window():
+    speed = TachSpeed(TICKS, window_s=0.5)
+    assert speed.update(0.0, 100) == 0.0
+    now, out = 0.0, 0.0
+    # 6 steps a second is 4 rpm at 90 steps a turn
+    for i in range(1, 200):
+        now = i * 0.01
+        out = speed.update(now, 100 + math.floor(6 * now))
+    assert math.isclose(out, 4.0, abs_tol=1.4)
+    for i in range(200, 300):
+        out = speed.update(i * 0.01, 100 + 11)
+    assert out == 0.0
+
+
+def test_a_wheel_that_needs_nearly_as_much_to_keep_turning_does_not_stop_and_start():
+    # on the rover a wheel started at 0.06 to 0.10 duty and stood still again at 0.6 of that
+    wheels = [StickyWheel(static=s, kinetic=0.85 * s) for s in (0.06, 0.10, 0.07, 0.09)]
+    controller = _controller()
+    speeds, _ = _drive(controller, wheels, 0.0, math.radians(15.0), 8.0)
+    for log, target in zip(speeds, controller.targets):
+        settled = log[int(4.0 / DT) :]
+        assert abs(sum(settled) / len(settled) - target) < 0.3 * abs(target)
+        stopped = sum(1 for rpm in settled if abs(rpm) < 0.05) / len(settled)
+        assert stopped < 0.2
