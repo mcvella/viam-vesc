@@ -219,7 +219,44 @@ the speed given until the tachometers show the distance or angle, and give way t
 
 `DoCommand` `{"command": "status"}` returns each wheel's target and measured RPM, duty and boost, the
 speed and turn rate the wheels amount to, the battery voltage and percent, and the last reason the
-base stopped itself.
+base stopped itself. It also carries `current_in_a`, `watt_hours_used` and `max_fet_temp_c`, which
+stay at zero unless the controllers are set to send `STATUS_3` and `STATUS_4`.
+
+## Model mcvella:vesc:battery
+
+A `power_sensor` for the pack that feeds a set of VESCs. It does not open the bus itself. It reads
+through a component that already owns the controllers, so set exactly one of `base` and `motors`.
+
+```json
+{
+  "base": "my-skid-steer-base",
+  "cells_in_series": 10
+}
+```
+
+| Name | Type | Inclusion | Default | Description |
+|------|------|-----------|---------|-------------|
+| `base` | string | One of | | A `skid-steer` base to read the controllers through |
+| `motors` | list of string | One of | | `vesc` motors on the pack to read instead |
+| `cells_in_series` | int | Optional | `10` | Lithium-ion cells in series (10 for a 36 V pack) |
+| `idle_current_a` | float | Optional | `1.0` | Below this motor current the pack counts as resting |
+| `sample_interval_s` | float | Optional | `5` | How often the pack is sampled in the background |
+
+`GetVoltage`, `GetCurrent` and `GetPower` report the pack voltage and what the motors draw. Anything
+else on the pack is not measured. `GetBatteryPercent` returns `percent` and `is_charging` from the
+list below. `GetReadings`, or `DoCommand` `{"command": "get_battery"}`, returns:
+
+- `voltage_v`, and `resting_voltage_v`, the last voltage seen with the motors idle;
+- `percent`, from the resting voltage per cell against a typical 18650 discharge curve. It is held
+  while driving, since the voltage sags under load;
+- `is_charging`, a guess. Charge current does not pass through the controllers, so it is true when
+  the resting voltage has climbed 0.15 V over a minute or more. It takes a minute to show, and it
+  goes false once a charging pack stops rising;
+- `is_full`, `drive_current_a`, `drive_power_w`, `drive_watt_hours_used`, `max_controller_temp_c`
+  and `vescs_reporting`.
+
+With `base`, the pack counts as resting whenever the base is idle. With `motors`, only the current
+tells, so controllers that do not report input current always look idle.
 
 ## Starting a stuck wheel
 

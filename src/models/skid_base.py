@@ -63,6 +63,9 @@ class SkidSteerBase(Base, EasyResource):
         self._measured: list[float] = []
         self._duties: list[float] = []
         self._voltage = 0.0
+        self._current_in = 0.0
+        self._watt_hours = 0.0
+        self._fet_temp = 0.0
         self._last_error = ""
 
     @classmethod
@@ -167,6 +170,7 @@ class SkidSteerBase(Base, EasyResource):
         """Updates the measured speeds and tick times. Returns what is wrong if a controller is silent."""
         wall = time.time()
         voltages = []
+        current_in = watt_hours = fet_temp = 0.0
         for i, transport in enumerate(self._transports):
             status = transport.get_status()
             if status is None or wall - status.status5_last_update > self._status_timeout:
@@ -184,8 +188,13 @@ class SkidSteerBase(Base, EasyResource):
                 self._measured[i] = 0.0
             if status.input_voltage > 0.0:
                 voltages.append(status.input_voltage)
+            # these come in frames a controller may not be set to send, and then they stay at zero
+            current_in += status.current_in
+            watt_hours += status.watt_hours - status.watt_hours_charged
+            fet_temp = max(fet_temp, status.fet_temp)
         if voltages:
             self._voltage = sum(voltages) / len(voltages)
+        self._current_in, self._watt_hours, self._fet_temp = current_in, watt_hours, fet_temp
         return None
 
     async def _loop(self) -> None:
@@ -403,6 +412,9 @@ class SkidSteerBase(Base, EasyResource):
                 "linear_mps": linear,
                 "angular_deg_s": math.degrees(angular),
                 "voltage": self._voltage,
+                "current_in_a": self._current_in,
+                "watt_hours_used": self._watt_hours,
+                "max_fet_temp_c": self._fet_temp,
                 "battery_percent": battery_percent(self._voltage, self._battery_empty, self._battery_full),
                 "last_error": problem or self._last_error,
             }

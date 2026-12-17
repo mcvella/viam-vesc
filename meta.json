@@ -16,6 +16,12 @@
       "model": "mcvella:vesc:skid-steer",
       "short_description": "Skid-steer base that drives its VESCs over SocketCAN from one control loop with wheel speed feedback",
       "markdown_link": "README.md#model-mcvellavescskid-steer"
+    },
+    {
+      "api": "rdk:component:power_sensor",
+      "model": "mcvella:vesc:battery",
+      "short_description": "Battery voltage, charge estimate and motor power draw, read from the VESCs on the pack",
+      "markdown_link": "README.md#model-mcvellavescbattery"
     }
   ],
   "applications": null,
