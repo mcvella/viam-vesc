@@ -219,3 +219,34 @@ def test_a_new_command_takes_over_from_a_move_in_progress(base):
     # the move gave way without stopping the base that the new command is driving
     assert status["mode"] == "power"
     assert all(math.isclose(w["duty"], 0.25) for w in status["wheels"])
+
+
+def test_trace_keeps_what_the_loop_did(base):
+    b = base()
+
+    async def drive():
+        await b.set_velocity(Vector3(x=0, y=200, z=0), Vector3(x=0, y=0, z=0))
+        await asyncio.sleep(0.5)
+        await b.stop()
+        return await b.do_command({"command": "trace"})
+
+    trace = _run(drive())
+    assert trace["ids"] == [1, 3, 2, 4]
+    assert len(trace["rows"]) >= 5
+    # the time, then five numbers for each of the four wheels
+    assert all(len(row) == 21 for row in trace["rows"])
+    assert trace["rows"][-1][1] == pytest.approx(200.0 / 798.0 * 60.0)
+
+
+def test_can_status_copy_carries_every_field():
+    from types import SimpleNamespace
+
+    from models.can_transport import CAN_PACKET_STATUS, CanTransport
+
+    transport = CanTransport(interface="can0", vesc_id=3, debug=False, logger=None)
+    frame = (1350).to_bytes(4, "big", signed=True) + (12).to_bytes(2, "big", signed=True) + (50).to_bytes(2, "big")
+    transport._handle_status_message(SimpleNamespace(arbitration_id=(CAN_PACKET_STATUS << 8) | 3, data=frame))
+    status = transport.get_status()
+    assert status.rpm == 1350.0
+    # the base reads a wheel's speed as zero when this stamp is missing, so it must survive the copy
+    assert status.status1_last_update > 0.0

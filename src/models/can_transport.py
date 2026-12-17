@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import struct
 import threading
 import time
@@ -128,28 +129,9 @@ class CanTransport(VescTransport):
         with self._status_lock:
             if self._status.last_update <= 0:
                 return None
-            # Return a shallow copy so callers do not mutate shared state.
-            return VescStatus(
-                rpm=self._status.rpm,
-                current=self._status.current,
-                duty_cycle=self._status.duty_cycle,
-                amp_hours=self._status.amp_hours,
-                amp_hours_charged=self._status.amp_hours_charged,
-                watt_hours=self._status.watt_hours,
-                watt_hours_charged=self._status.watt_hours_charged,
-                fet_temp=self._status.fet_temp,
-                motor_temp=self._status.motor_temp,
-                current_in=self._status.current_in,
-                pid_pos=self._status.pid_pos,
-                tachometer=self._status.tachometer,
-                status5_u16_0=self._status.status5_u16_0,
-                status5_u16_1=self._status.status5_u16_1,
-                status5_u16_2=self._status.status5_u16_2,
-                status5_u16_3=self._status.status5_u16_3,
-                input_voltage=self._status.input_voltage,
-                last_update=self._status.last_update,
-                status5_last_update=self._status.status5_last_update,
-            )
+            # a copy, so callers do not change the state the listener writes. Copying the whole
+            # record keeps a field added later from being left behind here.
+            return dataclasses.replace(self._status, extra=dict(self._status.extra))
 
     def get_tachometer(self) -> Optional[float]:
         """Return STATUS_5 tachometer (int32), or None if not seen yet."""

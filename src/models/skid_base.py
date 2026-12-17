@@ -3,6 +3,7 @@
 import asyncio
 import math
 import time
+from collections import deque
 from collections.abc import Mapping, Sequence
 from typing import Any, ClassVar, Self
 
@@ -22,6 +23,9 @@ TACH_STEPS_PER_ELECTRICAL_REV = 6.0
 # After a stop we keep sending zero duty for this long, then go quiet and let the controllers'
 # own timeout hold the motors off.
 STOP_HOLD_S = 0.5
+# The trace keeps one row in every few ticks of the loop, for about this long.
+TRACE_HZ = 20.0
+TRACE_SECONDS = 40.0
 
 
 def _ids(attributes: Mapping[str, Any], key: str) -> list[int]:
@@ -67,6 +71,8 @@ class SkidSteerBase(Base, EasyResource):
         self._watt_hours = 0.0
         self._fet_temp = 0.0
         self._last_error = ""
+        self._trace: deque[list[float]] = deque(maxlen=int(TRACE_HZ * TRACE_SECONDS))
+        self._trace_tick = 0
 
     @classmethod
     def new(cls, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]) -> Self:
@@ -131,6 +137,7 @@ class SkidSteerBase(Base, EasyResource):
 
         count = len(self._signs)
         self._measured = [0.0] * count
+        self._speed_age: list[float | None] = [None] * count
         self._duties = [0.0] * count
         self._tach_last: list[float | None] = [None] * count
         self._tick_time: list[float | None] = [None] * count
@@ -180,6 +187,7 @@ class SkidSteerBase(Base, EasyResource):
                 if self._tach_last[i] is not None:
                     self._tick_time[i] = now
                 self._tach_last[i] = status.tachometer
+            self._speed_age[i] = wall - status.status1_last_update if status.status1_last_update > 0.0 else None
             if wall - status.status1_last_update <= self._status_timeout:
                 self._measured[i] = self._signs[i] * status.rpm / self._pole_pairs
             else:
@@ -231,6 +239,7 @@ class SkidSteerBase(Base, EasyResource):
                         self._controller.reset()
                     duties = [0.0] * len(self._transports)
                 self._duties = duties
+                self._record(mode, duties)
                 for transport, sign, duty in zip(self._transports, self._signs, duties):
                     transport.set_duty(sign * duty)
 
@@ -242,6 +251,23 @@ class SkidSteerBase(Base, EasyResource):
                 else:
                     idle_since = None
             await asyncio.sleep(max(0.0, self._interval - (time.monotonic() - start)))
+
+    def _record(self, mode: str, duties: list[float]) -> None:
+        """Keeps what the loop saw and sent, so a move can be looked at after it is over."""
+        self._trace_tick += 1
+        if mode == "idle" or self._trace_tick % max(1, round(1.0 / (self._interval * TRACE_HZ))) != 0:
+            return
+        targets = self._controller.targets if mode == "velocity" and self._controller is not None else []
+        row = [time.time()]
+        for i in range(len(self._transports)):
+            row += [
+                targets[i] if i < len(targets) else 0.0,
+                self._measured[i],
+                duties[i],
+                self._controller.loops[i].breakaway.boost if self._controller is not None else 0.0,
+                self._signs[i] * (self._tach_last[i] or 0.0),
+            ]
+        self._trace.append(row)
 
     def _ensure_loop(self) -> None:
         if self._task is None or self._task.done():
@@ -386,6 +412,10 @@ class SkidSteerBase(Base, EasyResource):
     async def do_command(
         self, command: Mapping[str, ValueTypes], *, timeout: float | None = None, **kwargs
     ) -> Mapping[str, ValueTypes]:
+        if command.get("command") == "trace":
+            # one row per sample: the time, then target rpm, measured rpm, duty, boost and tachometer
+            # count for each wheel, in the order of ids
+            return {"status": "success", "ids": self._left_ids + self._right_ids, "rows": list(self._trace)}
         if command.get("command") != "status":
             return {"status": "error", "message": f"unknown command: {command.get('command')}"}
         async with self._lock:
@@ -404,6 +434,8 @@ class SkidSteerBase(Base, EasyResource):
                         "id": ids[i],
                         "target_rpm": targets[i] if i < len(targets) else 0.0,
                         "measured_rpm": self._measured[i],
+                        # how old the speed is, or -1 when the controller has never sent one
+                        "speed_age_s": self._speed_age[i] if self._speed_age[i] is not None else -1.0,
                         "duty": self._duties[i],
                         "boost": self._controller.loops[i].breakaway.boost if self._controller else 0.0,
                     }

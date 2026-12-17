@@ -222,6 +222,10 @@ speed and turn rate the wheels amount to, the battery voltage and percent, and t
 base stopped itself. It also carries `current_in_a`, `watt_hours_used` and `max_fet_temp_c`, which
 stay at zero unless the controllers are set to send `STATUS_3` and `STATUS_4`.
 
+`DoCommand` `{"command": "trace"}` returns the last 40 seconds of driving at 20 samples a second, for
+looking at a move after it is over. Each row is the time, then target RPM, measured RPM, duty, boost
+and tachometer count for each wheel, in the order of `ids`.
+
 ## Model mcvella:vesc:battery
 
 A `power_sensor` for the pack that feeds a set of VESCs. It does not open the bus itself. It reads
