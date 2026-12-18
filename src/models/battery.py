@@ -18,7 +18,13 @@ from viam.resource.easy_resource import EasyResource
 from viam.resource.types import Model, ModelFamily
 from viam.utils import SensorReading, ValueTypes, struct_to_dict
 
-from .battery_estimate import BatteryEstimate
+from .battery_estimate import (
+    CHARGE_HOLD_S,
+    CHARGE_MAX_CELL_V,
+    CHARGE_MIN_RATE_V_PER_H,
+    CHARGE_WINDOW_S,
+    BatteryEstimate,
+)
 
 
 class Battery(PowerSensor, EasyResource):
@@ -59,8 +65,18 @@ class Battery(PowerSensor, EasyResource):
             raise ValueError("'motors' must be a list of motor names")
         if int(attributes.get("cells_in_series", 10)) < 1:
             raise ValueError("'cells_in_series' must be at least 1")
-        if float(attributes.get("sample_interval_s", 5.0)) <= 0:
+        interval = float(attributes.get("sample_interval_s", 5.0))
+        if interval <= 0:
             raise ValueError("'sample_interval_s' must be greater than 0")
+        window = float(attributes.get("charge_window_s", CHARGE_WINDOW_S))
+        if window < 6 * interval:
+            raise ValueError("'charge_window_s' must hold at least 6 samples: 6 x 'sample_interval_s' or more")
+        if float(attributes.get("charge_min_rate_v_per_h", CHARGE_MIN_RATE_V_PER_H)) <= 0:
+            raise ValueError("'charge_min_rate_v_per_h' must be greater than 0")
+        if float(attributes.get("charge_hold_s", CHARGE_HOLD_S)) < 0:
+            raise ValueError("'charge_hold_s' must be 0 or more")
+        if not 3.0 <= float(attributes.get("charge_max_cell_v", CHARGE_MAX_CELL_V)) <= 4.5:
+            raise ValueError("'charge_max_cell_v' must be a lithium-ion cell voltage, between 3.0 and 4.5")
         return ([str(base)] if base else [str(m) for m in motors]), []
 
     def reconfigure(self, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]):
@@ -72,7 +88,13 @@ class Battery(PowerSensor, EasyResource):
         else:
             for name in attributes.get("motors", []):
                 self._motors[str(name)] = dependencies[Motor.get_resource_name(str(name))]  # type: ignore[assignment]
-        self._estimate = BatteryEstimate(cells=int(attributes.get("cells_in_series", 10)))
+        self._estimate = BatteryEstimate(
+            cells=int(attributes.get("cells_in_series", 10)),
+            charge_window_s=float(attributes.get("charge_window_s", CHARGE_WINDOW_S)),
+            charge_min_rate_v_per_h=float(attributes.get("charge_min_rate_v_per_h", CHARGE_MIN_RATE_V_PER_H)),
+            charge_hold_s=float(attributes.get("charge_hold_s", CHARGE_HOLD_S)),
+            charge_max_cell_v=float(attributes.get("charge_max_cell_v", CHARGE_MAX_CELL_V)),
+        )
         self._idle_current = float(attributes.get("idle_current_a", 1.0))
         self._interval = float(attributes.get("sample_interval_s", 5.0))
         self._last = {}
