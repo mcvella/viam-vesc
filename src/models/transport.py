@@ -31,6 +31,9 @@ class VescStatus:
     status5_u16_3: float = 0.0
     input_voltage: float = 0.0
     last_update: float = 0.0
+    # When STATUS (the frame that carries ERPM) last arrived, so a reader can tell a live speed
+    # from one left over by a controller that has stopped sending it.
+    status1_last_update: float = 0.0
     status5_last_update: float = 0.0
     raw_hex: Optional[str] = None
     extra: Dict[str, Any] = field(default_factory=dict)

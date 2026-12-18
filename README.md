@@ -58,6 +58,9 @@ Use `transport` to select the I/O backend (`serial` default, or `can`).
 | `rpm_duty_ref` | float | Optional | `150` | `|duty| ≈ |rpm| / rpm_duty_ref` (e.g. 75 RPM → 0.5 duty) |
 | `rpm_max_duty` | float | Optional | `1.0` | Extra cap on `|duty|` from the RPM loop only (`min` with `max_power_pct`) |
 | `rpm_kp` / `rpm_ki` | float | Optional | `0` | Optional tach trim on duty; leave `0` (recommended) |
+| `rpm_breakaway_duty` | float | Optional | `0` (off) | Most extra duty added while the wheel is asked to turn and the tachometer shows it is not. See [Starting a stuck wheel](#starting-a-stuck-wheel) |
+| `rpm_breakaway_rate` | float | Optional | `0.3` | How fast that extra duty grows while the wheel is stuck, in duty per second |
+| `rpm_breakaway_hold` | float | Optional | `0.6` | Fraction of the extra duty kept once the wheel starts moving |
 
 CAN uses 29-bit extended frames with ID `(command << 8) | id`, matching the [VESC CAN protocol](https://github.com/vedderb/bldc/blob/master/documentation/comm_can.md) and the [erh/vesccan](https://github.com/erh/vesccan) reference module.
 
@@ -159,6 +162,138 @@ Common port patterns:
 ```
 
 If you are unsure, leave this option out (default is `int`). CAN always uses the integer scaled duty format.
+
+## Model mcvella:vesc:skid-steer
+
+A `base` for a skid-steer robot whose wheels are each driven by a VESC on one CAN bus. It talks to
+the controllers itself and runs one control loop for all of them, in place of a `wheeled` base on top
+of separate `vesc` motors.
+
+Use it when a wheeled base turns badly at low speed. A skid-steer base has to drag its wheels sideways
+to turn, a slow turn asks each wheel for less duty than it takes to move it, and separate motors each
+find that out at their own pace: some wheels start, some sit still, and the base grinds or lurches.
+This model:
+
+- measures every wheel's speed and corrects its duty from it, with `rpm_kp` and `rpm_ki`. Below
+  20 RPM the speed comes from the time between tachometer steps, because the speed a VESC reports
+  that slow is a pulse for each step of the motor. Above that it is the ERPM from the `STATUS`
+  frame;
+- starts stuck wheels together with the boost described under
+  [Starting a stuck wheel](#starting-a-stuck-wheel), on by default here;
+- takes a `traction_factor` for the turning a skid-steer base loses to wheel slip;
+- stops every wheel if any controller goes quiet for `status_timeout_s`.
+
+Do not also configure `vesc` motors on the same controller ids: both would send duty.
+
+```json
+{
+  "interface": "can0",
+  "left_ids": [1, 3],
+  "right_ids": [2, 4],
+  "wheel_circumference_mm": 798,
+  "width_mm": 387
+}
+```
+
+| Name | Type | Inclusion | Default | Description |
+|------|------|-----------|---------|-------------|
+| `interface` | string | Required | | SocketCAN interface, already up (see above) |
+| `left_ids` / `right_ids` | list of int | Required | | VESC controller ids on each side |
+| `wheel_circumference_mm` | float | Required | | Wheel circumference |
+| `width_mm` | float | Required | | Distance between the left and right wheels, as measured |
+| `traction_factor` | float | Optional | `1.0` | How many times wider than `width_mm` the base behaves when it turns. Measure it: command a spin, and divide the turn the wheels report (`angular_deg_s` in `status`) by the turn the robot really made |
+| `left_inverted` / `right_inverted` | bool | Optional | `false` | Set for a side whose wheels run backwards for a forward command |
+| `ticks_per_rotation` | float | Optional | `90` | Tachometer steps per wheel revolution (six times the motor's pole pairs, times any gearing) |
+| `rpm_duty_ref` | float | Optional | `877` | Wheel RPM at full duty with no load; `rpm / rpm_duty_ref` is the duty a speed starts from |
+| `rpm_kp` / `rpm_ki` | float | Optional | `0.002` / `0.01` | Duty per RPM of speed error, and per RPM-second |
+| `rpm_correction_limit` | float | Optional | `0.15` | Most duty the speed error may add or remove |
+| `rpm_breakaway_duty` / `_rate` / `_hold` | float | Optional | `0.1` / `0.3` / `0.6` | As for the motor model; `0` duty turns the boost off |
+| `rpm_breakaway_hold_straight` | float | Optional | `0.15` | Fraction of the boost kept once the wheels start when the base drives straight. A rolling wheel needs far less than it took to start, and keeping more throws the base forward. `rpm_breakaway_hold` is what a spin on the spot keeps, and a command between the two gets a value between |
+| `max_power_pct` | float | Optional | `0.5` | Ceiling on duty, for `SetVelocity` and `SetPower` |
+| `calibration_voltage` | float | Optional | `0` (off) | Battery voltage `rpm_duty_ref` was measured at; duty is scaled up as the battery runs below it |
+| `control_hz` | float | Optional | `100` | Control loop rate |
+| `command_timeout_s` | float | Optional | `0` (off) | Stop if no command arrives for this long. Off by default because a Viam base keeps its last command |
+| `status_timeout_s` | float | Optional | `0.5` | Stop if a controller sends no status for this long |
+| `battery_empty_voltage` / `battery_full_voltage` | float | Optional | `34` / `42` | Ends of the straight line `status` uses for `battery_percent` |
+
+`SetVelocity` takes forward speed in `linear.y` (mm/s) and turn rate in `angular.z` (degrees/s), as
+other Viam bases do. `SetPower` sends duty with no speed feedback. `MoveStraight` and `Spin` drive at
+the speed given until the tachometers show the distance or angle, and give way to any newer command.
+
+`DoCommand` `{"command": "status"}` returns each wheel's target and measured RPM, duty and boost, the
+speed and turn rate the wheels amount to, the battery voltage and percent, and the last reason the
+base stopped itself. It also carries `current_in_a`, `watt_hours_used` and `max_fet_temp_c`, which
+stay at zero unless the controllers are set to send `STATUS_3` and `STATUS_4`.
+
+`DoCommand` `{"command": "trace"}` returns the last 40 seconds of driving at 20 samples a second, for
+looking at a move after it is over. Each row is the time, then target RPM, measured RPM, duty, boost
+and tachometer count for each wheel, in the order of `ids`.
+
+## Model mcvella:vesc:battery
+
+A `power_sensor` for the pack that feeds a set of VESCs. It does not open the bus itself. It reads
+through a component that already owns the controllers, so set exactly one of `base` and `motors`.
+
+```json
+{
+  "base": "my-skid-steer-base",
+  "cells_in_series": 10
+}
+```
+
+| Name | Type | Inclusion | Default | Description |
+|------|------|-----------|---------|-------------|
+| `base` | string | One of | | A `skid-steer` base to read the controllers through |
+| `motors` | list of string | One of | | `vesc` motors on the pack to read instead |
+| `cells_in_series` | int | Optional | `10` | Lithium-ion cells in series (10 for a 36 V pack) |
+| `idle_current_a` | float | Optional | `1.0` | Below this motor current the pack counts as resting |
+| `sample_interval_s` | float | Optional | `5` | How often the pack is sampled in the background |
+
+`GetVoltage`, `GetCurrent` and `GetPower` report the pack voltage and what the motors draw. Anything
+else on the pack is not measured. `GetBatteryPercent` returns `percent` and `is_charging` from the
+list below. `GetReadings`, or `DoCommand` `{"command": "get_battery"}`, returns:
+
+- `voltage_v`, and `resting_voltage_v`, the last voltage seen with the motors idle;
+- `percent`, from the resting voltage per cell against a typical 18650 discharge curve. It is held
+  while driving, since the voltage sags under load;
+- `is_charging`, a guess. Charge current does not pass through the controllers, so it is true when
+  the resting voltage has climbed 0.15 V over a minute or more. It takes a minute to show, and it
+  goes false once a charging pack stops rising;
+- `is_full`, `drive_current_a`, `drive_power_w`, `drive_watt_hours_used`, `max_controller_temp_c`
+  and `vescs_reporting`.
+
+With `base`, the pack counts as resting whenever the base is idle. With `motors`, only the current
+tells, so controllers that do not report input current always look idle.
+
+## Starting a stuck wheel
+
+Closed-loop RPM sets duty from the setpoint (`rpm / rpm_duty_ref`). A wheel on the floor needs more
+duty to start than to keep turning, and a skid-steer base turning in place needs far more, because
+the wheels are dragged sideways. A slow setpoint asks for less than that, so the wheel does not move.
+The tach trim (`rpm_kp` / `rpm_ki`) gets there eventually, but it grows with the speed error, so a
+slow setpoint takes seconds (about 4 s for a 4 RPM setpoint with `rpm_ki` 0.005), and raising the
+gain makes the trim chase the coarse speed a tachometer gives at low RPM.
+
+Set `rpm_breakaway_duty` to turn on a boost for this case:
+
+- While the setpoint is not zero and the tachometer has not ticked for about two tick intervals
+  (between 0.15 and 0.6 s), extra duty grows at `rpm_breakaway_rate` per second, up to
+  `rpm_breakaway_duty`. It grows at the same rate on every motor, so the wheels of a base break free
+  together.
+- When the wheel moves, `rpm_breakaway_hold` of that duty is kept, and it comes off again while the
+  wheel runs faster than its setpoint.
+- It is dropped when the setpoint goes to zero or changes direction. A new setpoint in the same
+  direction keeps it.
+
+To choose a value, drive a slow turn with the boost off and read the duty at which the wheels start in
+the `RPM loop:` log lines, then set `rpm_breakaway_duty` a little above it. On one four-wheel
+skid-steer rover the wheels started at about 0.07, where the feedforward for the turn was 0.01.
+
+```json
+{
+  "rpm_breakaway_duty": 0.1
+}
+```
 
 ## Ramp-Up / Ramp-Down Behavior
 

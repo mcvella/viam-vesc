@@ -13,6 +13,7 @@ from viam.resource.easy_resource import EasyResource
 from viam.resource.types import Model, ModelFamily
 from viam.utils import ValueTypes, struct_to_dict
 
+from .breakaway import Breakaway
 from .transport import VescTransport, create_transport, validate_transport_attributes
 
 
@@ -74,6 +75,7 @@ class Vesc(Motor, EasyResource):
         self._rpm_max_duty = 1.0
         self._rpm_duty_ref = 150.0  # |duty| ≈ |rpm| / rpm_duty_ref
         self._rpm_integral = 0.0
+        self._rpm_breakaway = Breakaway()
         self._rpm_cmd_duty = 0.0
         self._measured_rpm = 0.0
         self._rpm_tach_last: Optional[float] = None
@@ -182,6 +184,12 @@ class Vesc(Motor, EasyResource):
         if self._rpm_duty_ref < 10.0:
             self._rpm_duty_ref = 10.0
         self._rpm_integral = 0.0
+        # off unless rpm_breakaway_duty is set, so a motor that starts fine is left alone
+        self._rpm_breakaway = Breakaway(
+            max_duty=max(0.0, float(attributes.get("rpm_breakaway_duty", 0.0))),
+            rate=max(0.0, float(attributes.get("rpm_breakaway_rate", 0.3))),
+            hold=min(1.0, max(0.0, float(attributes.get("rpm_breakaway_hold", 0.6)))),
+        )
         self._rpm_cmd_duty = 0.0
         self._measured_rpm = 0.0
         self._rpm_tach_last = None
@@ -194,7 +202,8 @@ class Vesc(Motor, EasyResource):
         self.logger.info(
             "VESC config: transport=%s ramp_up_enabled=%s ramp_up_rate=%s "
             "command_interval=%s max_power_pct=%s ticks_per_rotation=%s "
-            "closed_loop_rpm=%s rpm_kp=%s rpm_ki=%s rpm_max_duty=%s rpm_duty_ref=%s",
+            "closed_loop_rpm=%s rpm_kp=%s rpm_ki=%s rpm_max_duty=%s rpm_duty_ref=%s "
+            "rpm_breakaway_duty=%s rpm_breakaway_rate=%s rpm_breakaway_hold=%s",
             self._transport_name,
             self._ramp_up_enabled,
             self._ramp_up_rate,
@@ -206,6 +215,9 @@ class Vesc(Motor, EasyResource):
             self._rpm_ki,
             self._rpm_max_duty,
             self._rpm_duty_ref,
+            self._rpm_breakaway.max_duty,
+            self._rpm_breakaway.rate,
+            self._rpm_breakaway.hold,
         )
 
         try:
@@ -1020,6 +1032,7 @@ class Vesc(Motor, EasyResource):
                         and transport is not None
                     )
                     integral = self._rpm_integral
+                    breakaway = self._rpm_breakaway
                     tach_last = self._rpm_tach_last
                     tach_last_ts = self._rpm_tach_last_ts
                     measured = self._measured_rpm
@@ -1080,7 +1093,9 @@ class Vesc(Motor, EasyResource):
                     floor = 0.05 * min(1.0, abs(setpoint) / 25.0)
                     if 0.0 < abs(duty) < floor:
                         duty = floor if duty > 0 else -floor
-                duty = max(-max_duty, min(max_duty, duty))
+                since_tick = None if tach_last_ts is None else now - tach_last_ts
+                boost = breakaway.step(setpoint, since_tick, measured, interval, ticks)
+                duty = max(-max_duty, min(max_duty, duty + boost))
 
                 # Optional slow tach trim (default gains are 0).
                 if kp != 0.0 or ki != 0.0:
@@ -1115,11 +1130,12 @@ class Vesc(Motor, EasyResource):
 
                 if now - last_logged >= 0.5:
                     self.logger.info(
-                        "RPM loop: goal=%.1f set=%.1f meas=%.1f duty=%.3f prog=%.2f",
+                        "RPM loop: goal=%.1f set=%.1f meas=%.1f duty=%.3f boost=%.3f prog=%.2f",
                         goal,
                         setpoint,
                         measured,
                         duty,
+                        boost,
                         ramp_progress,
                     )
                     last_logged = now
