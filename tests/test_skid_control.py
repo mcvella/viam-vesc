@@ -188,18 +188,48 @@ def test_a_low_battery_gets_more_duty_for_the_same_speed():
     assert math.isclose(at_low, at_full * 40.0 / 35.0)
 
 
-def test_tach_speed_counts_steps_over_its_window():
-    speed = TachSpeed(TICKS, window_s=0.5)
+def test_tach_speed_follows_the_time_between_steps():
+    speed = TachSpeed(TICKS)
     assert speed.update(0.0, 100) == 0.0
-    now, out = 0.0, 0.0
+    out = 0.0
     # 6 steps a second is 4 rpm at 90 steps a turn
     for i in range(1, 200):
         now = i * 0.01
         out = speed.update(now, 100 + math.floor(6 * now))
-    assert math.isclose(out, 4.0, abs_tol=1.4)
-    for i in range(200, 300):
-        out = speed.update(i * 0.01, 100 + 11)
-    assert out == 0.0
+    assert math.isclose(out, 4.0, abs_tol=0.6)
+    # it stops: the speed falls as the wait for the next step grows, then reads still
+    after_one_step_time = speed.update(1.99 + 0.3, 100 + 11)
+    assert 0.0 < after_one_step_time < 4.0
+    assert speed.update(1.99 + 1.0, 100 + 11) == 0.0
+    # and backwards is negative
+    speed.update(4.0, 100 + 10)
+    assert speed.update(4.1, 100 + 9) < 0.0
+
+
+def test_tach_speed_sees_a_leap_at_the_second_step():
+    speed = TachSpeed(TICKS)
+    speed.update(0.0, 0)
+    speed.update(1.0, 1)
+    # two steps 30 ms apart is over 20 rpm, and it says so at once
+    assert speed.update(1.03, 2) > 20.0
+
+
+def test_a_straight_crawl_does_not_throw_the_base_forward():
+    # rolling straight a wheel takes about 0.05 duty to start and a quarter of that to keep going
+    wheels = [StickyWheel(static=0.05, kinetic=0.012) for _ in range(4)]
+    for wheel in wheels:
+        wheel.RPM_PER_DUTY, wheel.TAU_S = 877.0, 0.6
+    controller = _controller()
+    speeds, _ = _drive(controller, wheels, 0.08, 0.0, 3.0)
+    target = controller.targets[0]
+    assert math.isclose(target, 0.08 * 60 / CIRCUMFERENCE)
+    for log, wheel in zip(speeds, wheels):
+        assert _first_motion_s(log) < 0.5
+        assert max(abs(rpm) for rpm in log) < 2.5 * target
+        # how far it went is what a goal a few centimetres away cares about
+        assert abs(wheel.revs * CIRCUMFERENCE - 0.08 * 3.0) < 0.04
+        settled = log[int(1.5 / DT) :]
+        assert min(settled) > 0.5 * target and max(settled) < 1.5 * target
 
 
 def test_a_wheel_that_needs_nearly_as_much_to_keep_turning_does_not_stop_and_start():

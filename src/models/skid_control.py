@@ -1,7 +1,6 @@
 """Wheel speed control for a skid-steer base, with no I/O so it can be run against a simulation."""
 
 import math
-from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -53,6 +52,10 @@ class WheelGains:
     breakaway_duty: float = 0.1
     breakaway_rate: float = 0.3
     breakaway_hold: float = 0.6
+    # the same for a base driving straight, where a wheel that has started rolls on far less duty
+    # than it took to start. Keeping more than this throws the base forward before the speed loop
+    # can take the duty off. A command between straight and a spin on the spot gets a value between.
+    breakaway_hold_straight: float = 0.15
     # the battery voltage rpm_per_duty was measured at. With it set, duty is scaled up as the
     # battery runs down, since the same duty gives less speed at a lower voltage. 0 turns it off.
     calibration_voltage: float = 0.0
@@ -60,30 +63,46 @@ class WheelGains:
 
 @dataclass
 class TachSpeed:
-    """Wheel speed from how far the tachometer moved over the last moment.
+    """Wheel speed from the time between steps of the tachometer.
 
     The speed a VESC reports comes in bursts at a few rpm, a pulse for each step of the motor and
-    zero between them, which is no use to a speed loop. Counting steps over a window gives a steady
-    number down to one step in the window, at the price of lagging by half of it.
+    zero between them, which is no use to a speed loop. Counting steps over a window is steady but
+    lags by half the window, and a wheel that leaps as it breaks free is going fast before the count
+    shows it. The time from one step to the next gives the speed as soon as the second step is in.
     """
 
     ticks_per_rotation: float
-    window_s: float = 0.5
-    samples: deque = field(default_factory=deque)
+    # with no step for this long the wheel is taken to be standing still
+    still_after_s: float = 0.6
+    last_tach: float | None = None
+    tick_time: float | None = None
+    # steps a second at the last step, signed
+    rate: float = 0.0
 
     def reset(self) -> None:
-        self.samples.clear()
+        self.last_tach = None
+        self.tick_time = None
+        self.rate = 0.0
 
     def update(self, now: float, tach: float) -> float:
-        """Takes the count at this time and returns the speed in rpm, 0 until there is a window."""
-        self.samples.append((now, tach))
-        # keep one sample from before the window, so the span is always the whole window
-        while len(self.samples) > 2 and now - self.samples[1][0] >= self.window_s:
-            self.samples.popleft()
-        then, old = self.samples[0]
-        if now - then < 0.2 * self.window_s:
+        """Takes the count at this time and returns the speed in rpm."""
+        if self.last_tach is None:
+            self.last_tach, self.tick_time = tach, now
             return 0.0
-        return (tach - old) / self.ticks_per_rotation / (now - then) * 60.0
+        if tach != self.last_tach:
+            if now > self.tick_time:
+                self.rate = (tach - self.last_tach) / (now - self.tick_time)
+            self.last_tach, self.tick_time = tach, now
+        idle = now - self.tick_time
+        if idle >= self.still_after_s:
+            self.rate = 0.0
+            return 0.0
+        rate = self.rate
+        # a wheel that has not stepped for this long is turning slower than one step in that time,
+        # whatever it was doing at its last step
+        if idle > 0.0 and abs(rate) > 1.0 / idle:
+            rate = math.copysign(1.0 / idle, rate)
+        return rate / self.ticks_per_rotation * 60.0
 
 
 @dataclass
@@ -116,10 +135,13 @@ class WheelLoop:
         since_tick_s: float | None,
         dt: float,
         bus_voltage: float = 0.0,
+        turn_fraction: float = 1.0,
     ) -> float:
         """Returns the duty to send this tick.
 
         since_tick_s is how long ago the wheel's tachometer last changed, or None if it never has.
+        turn_fraction is how much of the base's command is turning: 0 driving straight, 1 for a
+        spin on the spot.
         """
         g = self.gains
         if abs(target_rpm) < 1e-9:
@@ -134,6 +156,8 @@ class WheelLoop:
         if g.calibration_voltage > 0.0 and bus_voltage > 0.0:
             feedforward *= g.calibration_voltage / bus_voltage
 
+        turn = max(0.0, min(1.0, turn_fraction))
+        self.breakaway.hold = g.breakaway_hold_straight + (g.breakaway_hold - g.breakaway_hold_straight) * turn
         boost = self.breakaway.step(target_rpm, since_tick_s, measured_rpm, dt, self.ticks_per_rotation)
 
         error = target_rpm - measured_rpm
@@ -199,8 +223,11 @@ class SkidController:
         """
         left, right = self.geometry.wheel_rpm(linear_mps, angular_rad_s)
         self.targets = [left] * self.left_wheels + [right] * self.right_wheels
+        # the sides run against each other for a spin and together for a straight line
+        total = abs(left) + abs(right)
+        turn_fraction = abs(right - left) / total if total > 1e-9 else 0.0
         return [
-            loop.step(target, measured, since, dt, bus_voltage)
+            loop.step(target, measured, since, dt, bus_voltage, turn_fraction)
             for loop, target, measured, since in zip(self.loops, self.targets, measured_rpm, since_tick_s)
         ]
 

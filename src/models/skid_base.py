@@ -126,6 +126,10 @@ class SkidSteerBase(Base, EasyResource):
             breakaway_duty=max(0.0, float(attributes.get("rpm_breakaway_duty", defaults.breakaway_duty))),
             breakaway_rate=max(0.0, float(attributes.get("rpm_breakaway_rate", defaults.breakaway_rate))),
             breakaway_hold=min(1.0, max(0.0, float(attributes.get("rpm_breakaway_hold", defaults.breakaway_hold)))),
+            breakaway_hold_straight=min(
+                1.0,
+                max(0.0, float(attributes.get("rpm_breakaway_hold_straight", defaults.breakaway_hold_straight))),
+            ),
             calibration_voltage=max(0.0, float(attributes.get("calibration_voltage", 0.0))),
         )
         self._controller = SkidController(

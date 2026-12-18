@@ -175,9 +175,9 @@ find that out at their own pace: some wheels start, some sit still, and the base
 This model:
 
 - measures every wheel's speed and corrects its duty from it, with `rpm_kp` and `rpm_ki`. Below
-  20 RPM the speed is counted from tachometer steps over half a second, because the speed a VESC
-  reports that slow is a pulse for each step of the motor. Above that it is the ERPM from the
-  `STATUS` frame;
+  20 RPM the speed comes from the time between tachometer steps, because the speed a VESC reports
+  that slow is a pulse for each step of the motor. Above that it is the ERPM from the `STATUS`
+  frame;
 - starts stuck wheels together with the boost described under
   [Starting a stuck wheel](#starting-a-stuck-wheel), on by default here;
 - takes a `traction_factor` for the turning a skid-steer base loses to wheel slip;
@@ -208,6 +208,7 @@ Do not also configure `vesc` motors on the same controller ids: both would send 
 | `rpm_kp` / `rpm_ki` | float | Optional | `0.002` / `0.01` | Duty per RPM of speed error, and per RPM-second |
 | `rpm_correction_limit` | float | Optional | `0.15` | Most duty the speed error may add or remove |
 | `rpm_breakaway_duty` / `_rate` / `_hold` | float | Optional | `0.1` / `0.3` / `0.6` | As for the motor model; `0` duty turns the boost off |
+| `rpm_breakaway_hold_straight` | float | Optional | `0.15` | Fraction of the boost kept once the wheels start when the base drives straight. A rolling wheel needs far less than it took to start, and keeping more throws the base forward. `rpm_breakaway_hold` is what a spin on the spot keeps, and a command between the two gets a value between |
 | `max_power_pct` | float | Optional | `0.5` | Ceiling on duty, for `SetVelocity` and `SetPower` |
 | `calibration_voltage` | float | Optional | `0` (off) | Battery voltage `rpm_duty_ref` was measured at; duty is scaled up as the battery runs below it |
 | `control_hz` | float | Optional | `100` | Control loop rate |
