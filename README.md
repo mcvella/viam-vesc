@@ -247,6 +247,10 @@ through a component that already owns the controllers, so set exactly one of `ba
 | `cells_in_series` | int | Optional | `10` | Lithium-ion cells in series (10 for a 36 V pack) |
 | `idle_current_a` | float | Optional | `1.0` | Below this motor current the pack counts as resting |
 | `sample_interval_s` | float | Optional | `5` | How often the pack is sampled in the background |
+| `charge_window_s` | float | Optional | `900` | How far back the resting voltage's trend is fitted, in seconds. At least 6 samples |
+| `charge_min_rate_v_per_h` | float | Optional | `0.3` | The trend, in volts per hour, at which the pack counts as charging |
+| `charge_hold_s` | float | Optional | `180` | How long the trend has to stay at that rate before `is_charging` turns on |
+| `charge_max_cell_v` | float | Optional | `4.10` | Above this resting voltage per cell, the pack never counts as charging |
 
 `GetVoltage`, `GetCurrent` and `GetPower` report the pack voltage and what the motors draw. Anything
 else on the pack is not measured. `GetBatteryPercent` returns `percent` and `is_charging` from the
@@ -255,14 +259,41 @@ list below. `GetReadings`, or `DoCommand` `{"command": "get_battery"}`, returns:
 - `voltage_v`, and `resting_voltage_v`, the last voltage seen with the motors idle;
 - `percent`, from the resting voltage per cell against a typical 18650 discharge curve. It is held
   while driving, since the voltage sags under load;
-- `is_charging`, a guess. Charge current does not pass through the controllers, so it is true when
-  the resting voltage has climbed 0.15 V over a minute or more. It takes a minute to show, and it
-  goes false once a charging pack stops rising;
+- `is_charging`, a guess. Charge current does not pass through the controllers, so it comes from the
+  resting voltage: a line is fitted to the last `charge_window_s` of it, and the pack is charging
+  while that line climbs at `charge_min_rate_v_per_h` or more for `charge_hold_s`. See
+  [Telling that the pack is charging](#telling-that-the-pack-is-charging);
+- `resting_voltage_rate_v_per_h`, that line's slope, once three quarters of the window has been
+  sampled at rest;
 - `is_full`, `drive_current_a`, `drive_power_w`, `drive_watt_hours_used`, `max_controller_temp_c`
   and `vescs_reporting`.
 
 With `base`, the pack counts as resting whenever the base is idle. With `motors`, only the current
 tells, so controllers that do not report input current always look idle.
+
+## Telling that the pack is charging
+
+A charger shows up only as a slow climb in the resting voltage. The defaults come from a 10S pack on
+a dock that gives it about 55 W. That pack climbed 0.7 to 0.9 V an hour while charging, and drifted
+down about 0.01 V an hour while parked off the dock. Against two days of its readings the defaults
+caught 88% of the charging, about 13 minutes after it began, and were wrong 0.2% of the time while
+parked.
+
+To tune them for another pack or charger, capture `GetReadings` and look at
+`resting_voltage_rate_v_per_h` while the pack charges and while it sits parked, then set
+`charge_min_rate_v_per_h` between the two. A faster charger climbs faster, so a higher rate and a
+shorter `charge_window_s` show charging sooner.
+
+Some things it cannot tell:
+
+- **A pack on a charger that gives no more than the robot draws.** The voltage does not climb, so it
+  does not count as charging. On a weak dock this can happen with the robot fully awake.
+- **The load dropping.** The resting voltage rises when the robot draws less, for example when it
+  turns most of its software off. A rise of 0.1 V can show as charging for a few minutes.
+- **The last part of a charge.** Near full a charger slows, and above `charge_max_cell_v` nothing
+  counts. `is_full` covers a full pack.
+
+The sure way is to measure the charge current, which this module does not see.
 
 ## Starting a stuck wheel
 
